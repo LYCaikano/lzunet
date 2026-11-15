@@ -23,6 +23,8 @@ lzunet.py — 兰州大学校园网（深澜 Srun Portal，ac_id=2）自动登�
     严格先注销后登录：DM 注销并轮询确认真离线（被 MacAuth 无感知认证拉回则重试）→
     登录目标账号 → 成功则重写配置完成提升；失败自动回退原主账号（配置不变）；
     回退也失败则随机尝试其余副账号保住在线（不设为主账号）。
+  - relogin <秒>：彻底注销当前在线账号，确认离线后等待指定秒数，再重新登录同一账号。
+    用于主动刷新会话、恢复被长期连接拉低的 QoS 等级；不改动主副配置。
 
 用法：
   python3 lzunet.py login             登录（主账号优先，失败时随机尝试副账号）
@@ -30,6 +32,7 @@ lzunet.py — 兰州大学校园网（深澜 Srun Portal，ac_id=2）自动登�
   python3 lzunet.py status            查询在线状态
   python3 lzunet.py list              列出已保存账号并标注当前在线账号
   python3 lzunet.py switch <用户名>    把副账号提升为主账号（裸用户名，不带域后缀）
+  python3 lzunet.py relogin <秒>       注销当前账号，等待指定秒数后重新登录同一账号
 """
 
 import hashlib
@@ -396,7 +399,7 @@ def list_accounts() -> None:
 
 
 def _login_and_verify(username: str, password: str) -> bool:
-    """switch 专用：strict 登录 + 核实在线身份，打印结果。"""
+    """严格登录 + 核实在线身份，打印结果（switch/relogin 等需要确定性的场景）。"""
     ok, msg = _login_attempt(username, password, strict=True)
     print(msg)
     if not ok:
@@ -405,6 +408,66 @@ def _login_and_verify(username: str, password: str) -> bool:
         return True
     print(f"{username} 登录返回成功，但在线身份未确认为该账号（上游刷新延迟或会话异常）")
     return False
+
+
+def _find_account(username: str):
+    """按裸用户名查找已保存账号，返回账号 dict；未配置则返回 None。"""
+    c = cfg()
+    for acc in [c["primary"]] + c["backups"]:
+        if acc["username"] == username:
+            return acc
+    return None
+
+
+def relogin(delay: int) -> None:
+    """彻底注销当前在线账号，等待 delay 秒后重新登录同一账号。
+
+    用于主动刷新会话、恢复被长期连接拉低的 QoS 等级。注销必须走
+    DM + unbind=1 并轮询确认离线：MacAuth 无感知认证可能在普通注销后
+    立刻重建会话，未确认离线就重登会造成旧会话残留。
+    """
+    info = _status_raw()
+    if info.get("error") == "request_failed":
+        print(f"查询在线状态失败，中止 relogin: {info.get('error_msg', '')}")
+        sys.exit(1)
+    if info.get("error") != "ok":
+        print(f"当前不在线（{info.get('error')}），无需 relogin")
+        return
+
+    online = info.get("user_name") or ""
+    account = _find_account(online)
+    if account is None:
+        print(f"当前在线账号 {online or '(未知)'} 不在本地配置中，"
+              "无法确认其密码，中止 relogin（未注销，保持现状）")
+        sys.exit(1)
+
+    # 每轮都要求"彻底注销 → 确认离线 → 完整等待 delay 秒"；
+    # 等待期间被 MacAuth 重建则重新注销并重新计时，确保 QoS 冷却时间足够。
+    max_rounds = 3
+    for attempt in range(1, max_rounds + 1):
+        if attempt == 1:
+            print(f"当前在线: {online}，开始彻底注销...")
+        else:
+            print(f"会话再次被自动重建，重新彻底注销（{attempt}/{max_rounds}）...")
+        if not _logout_until_offline():
+            print("无法确认当前会话已注销（可能被无感知认证持续拉回），中止 relogin")
+            sys.exit(1)
+
+        print(f"已确认离线，等待 {delay} 秒后重新登录...")
+        time.sleep(delay)
+
+        if _status_raw().get("error") != "ok":
+            break
+    else:
+        print(f"连续 {max_rounds} 次注销后会话仍在等待期间被重建，中止 relogin（未登录）")
+        sys.exit(1)
+
+    print(f"重新登录当前账号 {online}...")
+    if not _login_and_verify(account["username"], account["password"]):
+        print("relogin 失败：当前账号未能重新登录")
+        sys.exit(1)
+    print(f"relogin 完成，已重新登录 {online}")
+    status()
 
 
 def switch(target: str) -> None:
@@ -464,7 +527,8 @@ USAGE = """用法:
   python3 lzunet.py logout            注销当前 IP 的在线会话
   python3 lzunet.py status            查询在线状态
   python3 lzunet.py list              列出已保存账号并标注当前在线账号
-  python3 lzunet.py switch <用户名>    把副账号提升为主账号（裸用户名，不带域后缀）"""
+  python3 lzunet.py switch <用户名>    把副账号提升为主账号（裸用户名，不带域后缀）
+  python3 lzunet.py relogin <秒>       注销当前账号，等待指定秒数后重新登录同一账号"""
 
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
@@ -473,6 +537,19 @@ if __name__ == "__main__":
             print(USAGE)
             sys.exit(2)
         switch(sys.argv[2])
+    elif cmd == "relogin":
+        if len(sys.argv) < 3:
+            print(USAGE)
+            sys.exit(2)
+        try:
+            delay = int(sys.argv[2])
+        except ValueError:
+            print(f"relogin 的延迟时间必须是非负整数秒: {sys.argv[2]}\n{USAGE}")
+            sys.exit(2)
+        if delay < 0:
+            print(f"relogin 的延迟时间必须是非负整数秒: {sys.argv[2]}\n{USAGE}")
+            sys.exit(2)
+        relogin(delay)
     elif cmd in ("login", "logout", "status"):
         {"login": login, "logout": logout, "status": status}[cmd]()
     elif cmd == "list":
