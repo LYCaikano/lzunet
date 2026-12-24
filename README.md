@@ -75,8 +75,19 @@ GET /cgi-bin/rad_user_dm?callback=jQuery
 
 ```json
 {
-  "primary":  {"username": "主账号", "password": "密码"},
-  "backups":  [{"username": "副账号1", "password": "密码"}],
+  "primary":  {
+    "username": "主账号",
+    "password": "密码",
+    "ifaces": {"primary": "end0", "backups": ["wlx90de802e5bcf"]}
+  },
+  "backups":  [
+    {
+      "username": "副账号1",
+      "password": "密码",
+      "ifaces": {"primary": "wlx90de802e5bcf", "backups": ["end0"]}
+    }
+  ],
+  "ifaces":   {"primary": "end0", "backups": ["wlx90de802e5bcf"]},
   "domain":   "",
   "ac_id":    "2",
   "auth_url": "http://10.10.0.166"
@@ -86,14 +97,100 @@ GET /cgi-bin/rad_user_dm?callback=jQuery
 `primary` 必填，`backups` 可为空数组；`domain/ac_id/auth_url` 可省略（默认
 校园网域空、ac_id=2、http://10.10.0.166）。
 
+**网口绑定配置（可选，主/备多网口，向后兼容）**：
+
+- 新结构：顶层和 `primary`/每个 `backups` 账号对象内都可写
+  `"ifaces": {"primary": "主网口", "backups": ["备用1", "备用2"]}`。
+- 旧结构兼容：顶层或账号内仍可写 `"iface": "网口名"`，视为只有主网口、无备用；
+  同一层级同时存在 `iface` 和 `ifaces` 时，若 `ifaces` 有有效值则优先使用 `ifaces`
+  （旧字段被忽略并在下次保存时规范化为 `ifaces`）。
+- 空字符串、`null`、缺失、空列表都视为未配置。网口名需合法（最长 15 字节，不含空白/`/`/NUL）。
+- 回退列表：`primary` 在前，`backups` 按数组顺序在后，自动去重、过滤空值；
+  未配置任何网口时回退列表为"默认路由（不绑定）"。
+- **账号级覆盖规则**：只要某账号解析出至少一个有效网口，就**完全使用该账号自己的
+  主/备列表，不继承全局备用**；该账号未配置（或全为空）时才继承全局 `ifaces`。
+- 优先级：**命令行 `--iface` > 账号级 `ifaces`/旧 `iface` > 全局 `ifaces`/旧 `iface` > 默认路由**。
+- 命令行 `--iface <网口>`：严格只用该网口，**不自动回退**到配置中的其他候选网口。
+- 命令行 `--iface -`（也支持 `--iface default` / `none` / `clear` / `off` / `unbind`）：
+  临时强制不绑定，严格只用默认路由，不探测/回退配置候选。
+- 典型场景：副账号配置主网口 `wlx90de802e5bcf`、备用 `end0`；`switch` 到副账号时
+  WiFi 网卡不在/不可用会自动跳过 `wlx...`，回退用 `end0` 登录并核实。
+
 ```sh
-python3 lzunet.py login             # 登录：主账号优先，任何失败随机尝试全部副账号
-python3 lzunet.py logout            # 注销（DM + unbind=1）
-python3 lzunet.py status            # 查在线状态
-python3 lzunet.py list              # 列出已保存账号（密码打码），标注当前在线账号
-python3 lzunet.py switch <用户名>    # 把副账号提升为主账号（裸用户名，不带后缀）
-python3 lzunet.py relogin <秒>       # 注销当前账号，等待指定秒数后重新登录同一账号
+python3 lzunet.py [--iface IFACE] login             # 登录：主账号优先，任何失败随机尝试全部副账号
+python3 lzunet.py [--iface IFACE] logout            # 注销（DM + unbind=1）
+python3 lzunet.py [--iface IFACE] status            # 查在线状态
+python3 lzunet.py [--iface IFACE] list              # 列出已保存账号（密码打码），标注当前在线账号及有效网口顺序
+python3 lzunet.py [--iface IFACE] switch <用户名>    # 把副账号提升为主账号（裸用户名，不带后缀）
+python3 lzunet.py [--iface IFACE] relogin <秒>       # 注销当前账号，等待指定秒数后重新登录同一账号
+
+# 查看网口配置及当前有效回退顺序（修改后原子保存 lzunet.conf.json，权限保持 600）
+python3 lzunet.py iface                             # 查看全局与所有账号主备网口及有效回退顺序
+python3 lzunet.py iface --list                      # 同上
+python3 lzunet.py iface <用户名>                     # 查看该账号主备配置与有效回退顺序
+python3 lzunet.py iface --global                    # 查看全局主备配置与有效回退顺序
+
+# 账号级网口增删改（--global 同样支持以下 --primary/--backup/--remove/--clear）
+python3 lzunet.py iface <用户名> end0               # 快捷设置主网口（保留已有备用并自动去重）
+python3 lzunet.py iface <用户名> -                  # 清除该账号全部网口配置（- / -- / default / none / clear）
+python3 lzunet.py iface <用户名> --primary end0     # 设置主网口（保留已有备用并去重）
+python3 lzunet.py iface <用户名> --primary -        # 只清除主网口（保留备用）
+python3 lzunet.py iface <用户名> --backup wlx90de802e5bcf  # 追加备用网口（自动去重）
+python3 lzunet.py iface <用户名> --backup -         # 清除全部备用网口
+python3 lzunet.py iface <用户名> --remove end0      # 从主/备中移除指定网口
+python3 lzunet.py iface <用户名> --clear            # 清除该账号全部网口配置
+
+# 全局默认网口
+python3 lzunet.py iface --global end0               # 快捷设置全局主网口（保留全局备用）
+python3 lzunet.py iface --global --primary end0
+python3 lzunet.py iface --global --backup wlx90de802e5bcf
+python3 lzunet.py iface --global --backup -
+python3 lzunet.py iface --global --remove wlx90de802e5bcf
+python3 lzunet.py iface --global --clear
+python3 lzunet.py iface --global -                  # 清除全局全部网口配置
 ```
+
+`--iface` 可放在命令前或命令后（也支持 `--iface=end0` 写法）；它只影响本次命令，
+不会修改配置文件。`iface <用户名> <网口>` / `iface --global <网口>` 是设置主网口的
+快捷方式：会保留原有备用网口并把新主网口从备用列表中移除（避免重复）；传 `-` 等清除
+写法则清除该层级全部主/备配置（之前版本语义）。`switch` 提升主账号时，账号级
+`ifaces` 会随账号对象一起保留/迁移，配置中其他字段和网口设置不会被丢弃。
+
+**网口选择、健康检测与回退语义**：
+
+- 使用前检测 Linux 网口可用性：`/sys/class/net/<iface>` 是否存在、`flags` 是否 UP、
+  `operstate` 是否 UP/unknown、`carrier` 是否为 0（无连接）；缺少 sysfs 时用
+  `socket.if_nametoindex` 兜底。不存在/非 UP/无 carrier 的网口直接跳过并在有备用时回退。
+- 所有门户 HTTP 请求（`get_challenge`、`srun_portal`、`rad_user_info`、`rad_user_dm`）
+  都通过自定义 `HTTPConnection`/`HTTPSConnection`，在 `socket.connect()` 之前调用
+  `setsockopt(SOL_SOCKET, SO_BINDTODEVICE, iface)`。**显式指定网口**绑定失败直接报错，
+  不会静默退回默认路由。
+- 账号内回退触发条件：网口不存在/不可用（健康检测失败）、`SO_BINDTODEVICE` 绑定失败、
+  socket/连接/超时/DNS 等网络层失败，按候选顺序尝试下一个备用网口。
+- **不触发账号内网口回退**：portal 明确返回的账号认证/业务错误（如密码错误、设备数
+  达上限、`ip_already_online_error` 等 JSON 错误），以及 challenge/登录返回的业务失败，
+  这些按原逻辑判定该账号失败，直接进入下一个账号（或 switch 回退旧主账号），不会用
+  同一账号换网口重复尝试。
+- `login`：每个账号按自己的候选列表（主→备）依次尝试；某账号所有候选均不可用/网络
+  失败才尝试下一个账号；任一账号成功即停。`--iface` 覆盖时每个账号都严格只用指定网口
+  （或统一不绑定），账号级/全局候选列表不再生效。
+- `switch`：注销旧主账号阶段先选定旧账号的可用候选（有在线会话则选其所在候选；无在线
+  会话时必须所有候选均可用且明确离线，否则中止，避免把不可用/查询失败误判为已离线），
+  之后注销/离线轮询全程锁定该网口，网络失败直接中止且不改配置。目标账号登录按目标账号
+  候选主备回退（如 WiFi 不在自动用 `end0`），登录成功后在所选网口核实身份并按该网口
+  展示 `status`；目标认证失败不换网口重试，按原逻辑回退原主账号（原主账号同样按候选
+  回退）。其余副账号兜底也分别按各自候选回退。
+- `relogin`：确认当前在线账号及实际所在网口后，注销、离线轮询、等待期间的重建检查、
+  重新登录、身份核实和最终 `status` 全程锁定该网口；中途网口不可用/网络失败直接中止
+  （不误判离线、不切到别网口重登），保证旧会话清理安全。
+- `status` / `logout` / `list`：未显式 `--iface` 时按全局候选及各账号候选顺序探测
+  可用网口（自动跳过不可用网口，不崩溃），优先返回匹配本地在线账号的结果；都未匹配时
+  依次回退首个在线未知账号、明确离线结果、请求失败结果。指定 `--iface` 时严格只用该
+  网口，不探测其他候选。
+- 需要 Linux 且具备绑定权限：通常需 **root** 或 `CAP_NET_RAW` 能力。
+- 网口必须存在且 UP，并且存在能通过该网口到达门户/目标的路由。`SO_BINDTODEVICE` 只是
+  限制套接字出接口，**不会替代路由配置**；多出口场景下仍需配合策略路由/默认路由，
+  接口 DOWN、无路由或目标不可达时连接会失败并报错/触发候选回退。
 
 **故障转移（login）**：主账号登录失败（密码错、在线设备数达上限等任何原因）→
 随机顺序尝试全部副账号，任一成功即停；不改动主副配置。
@@ -109,17 +206,18 @@ python3 lzunet.py relogin <秒>       # 注销当前账号，等待指定秒数�
 4. 回退也失败 → 随机尝试其余备用账号保住在线（**不设为主账号**）。
 
 **刷新会话（relogin）**：主动刷新校园网会话，用于恢复长期连接被拉低的 QoS 等级。
-`relogin <秒>` 先确认当前在线账号（主/副账号均可），再按 **switch 同款彻底注销路径**
-（DM `unbind=1` + 轮询确认离线，被 MacAuth 无感知认证拉回则重试 ≤3 次）注销；确认
-离线后等待指定秒数，最后严格登录并核实在线身份仍为原账号。等待期间若会话被无感知
-认证重建，会再次彻底注销并重新等待（最多 3 轮），避免旧会话残留、保证 QoS 冷却时间；
-连续 3 轮仍被重建则中止、不登录。当前离线时不做任何操作；在线账号不在配置中时只报错、
-不注销（避免无法恢复）。主副配置不会改动。
+`relogin <秒>` 先确认当前在线账号（主/副账号均可）及其实际所在可用网口，再按
+**switch 同款彻底注销路径**（DM `unbind=1` + 轮询确认离线，被 MacAuth 无感知认证
+拉回则重试 ≤3 次）注销；确认离线后等待指定秒数，最后在**同一锁定网口**上严格登录并
+核实在线身份仍为原账号。等待期间若会话被无感知认证重建，会再次彻底注销并重新等待
+（最多 3 轮）；若等待后状态查询网络失败则中止且不登录。当前离线时不做任何操作；在线
+账号不在配置中时只报错、不注销（避免无法恢复）。主副配置不会改动。
 
 部署到路由时 `lzunet.py` 与 `lzunet.conf.json` 必须放同一目录。
 
 OpenWrt 软路由：`opkg install python3`（x86 软路由直接可用），把两个文件放到
-`/etc/`（或 `/opt/lzunet/`），再配 cron 保活，例如每 5 分钟检测、掉线自动重登：
+`/etc/`（或 `/opt/lzunet/`），再配 cron 保活，例如每 5 分钟检测、掉线自动重登
+（网口绑定可直接在配置中设置，cron 命令无需加 `--iface`）：
 
 ```cron
 */5 * * * * /usr/bin/python3 /etc/lzunet.py status | grep -q 未在线 && /usr/bin/python3 /etc/lzunet.py login
@@ -151,7 +249,10 @@ GET https://login.lzu.edu.cn:8800/site/sso?data={std_base64("zh-CN:用户名:md5
 | /log/detail | GET | 上网明细（上线/下线时间、MAC、IP、流量、时长），支持 CSV/TEXT/EXCEL 导出 |
 | /site/logout | POST | 退出自助服务 |
 
-`lzuself.py` 为只读查询实现：`python3 lzuself.py [user|online|mac|log [N]]`。
+`lzuself.py` 为只读查询实现：`python3 lzuself.py [--iface IFACE] [user|online|mac|log [N]]`。
+可选 `--iface` 同样通过 `SO_BINDTODEVICE` 绑定其 HTTPS 请求（`-`/`default`/`none` 表示不绑定，
+指定网口时严格只用该网口、不回退）；该脚本没有配置文件，临时指定网口即可
+（例如 `python3 lzuself.py --iface end0 online`）。
 
 ## 账号在线数配额（实测）
 

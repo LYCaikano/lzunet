@@ -1,14 +1,32 @@
 {
   "primary": {
     "username": "your_username",
-    "password": "your_password"
+    "password": "your_password",
+    "ifaces": {
+      "primary": "end0",
+      "backups": [
+        "wlx90de802e5bcf"
+      ]
+    }
   },
   "backups": [
     {
       "username": "backup1",
-      "password": "backup_password"
+      "password": "backup_password",
+      "ifaces": {
+        "primary": "wlx90de802e5bcf",
+        "backups": [
+          "end0"
+        ]
+      }
     }
   ],
+  "ifaces": {
+    "primary": "end0",
+    "backups": [
+      "wlx90de802e5bcf"
+    ]
+  },
   "domain": "",
   "ac_id": "2",
   "auth_url": "http://10.10.0.166"
